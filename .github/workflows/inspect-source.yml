@@ -54,9 +54,9 @@ jobs:
           name: vodka-source-inspection
           path: ${{ runner.temp }}\vodka-source-inspection.zip
           retention-days: 2
-      - name: Run workspace tests
+      - name: Run the project's official runtime checks
         shell: pwsh
         run: |
           Push-Location $env:SOURCE_ROOT
-          cargo test --workspace --locked --no-fail-fast
+          .\scripts\check.ps1 -Scope Runtime
           Pop-Location
