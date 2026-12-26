@@ -24,7 +24,8 @@ jobs:
           $root = Get-ChildItem $dest -Directory | Select-Object -First 1 -ExpandProperty FullName
           "SOURCE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-ChildItem $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.Length + 1) } | Sort-Object | Out-File "$env:RUNNER_TEMP\source-file-list.txt" -Encoding utf8
-      - name: Check formatting
+      - name: Check formatting (report upstream drift without blocking tests)
+        continue-on-error: true
         shell: pwsh
         run: cargo fmt --manifest-path "$env:SOURCE_ROOT\Cargo.toml" --all -- --check
       - name: Run workspace tests
