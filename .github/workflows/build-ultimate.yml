@@ -1,0 +1,92 @@
+name: Build Vodka Ultimate
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "git.vodka.build--skuza--vodka-main.zip"
+      - "patches/vodka-ultimate-0.9.2.patch.gz.b64"
+      - ".github/workflows/build-ultimate.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: launcher/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+
+      - name: Extract original source archive
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP "vodka-source"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Expand-Archive -LiteralPath "git.vodka.build--skuza--vodka-main.zip" -DestinationPath $dest
+          $roots = @(Get-ChildItem -LiteralPath $dest -Directory)
+          if ($roots.Count -ne 1) { throw "Expected one source root, got $($roots.Count)." }
+          $root = $roots[0].FullName
+          if (-not (Test-Path (Join-Path $root "scripts/check.ps1"))) { throw "Official check script is missing." }
+          "VODKA_SOURCE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Decode the reviewable source patch
+        shell: pwsh
+        run: |
+          $encoded = (Get-Content "patches/vodka-ultimate-0.9.2.patch.gz.b64" -Raw).Trim()
+          $compressed = [Convert]::FromBase64String($encoded)
+          $gzipPath = Join-Path $env:RUNNER_TEMP "vodka-ultimate.patch.gz"
+          $patchPath = Join-Path $env:RUNNER_TEMP "vodka-ultimate.patch"
+          [IO.File]::WriteAllBytes($gzipPath, $compressed)
+          $input = [IO.File]::OpenRead($gzipPath)
+          $gzip = [IO.Compression.GZipStream]::new($input, [IO.Compression.CompressionMode]::Decompress)
+          $output = [IO.File]::Create($patchPath)
+          try { $gzip.CopyTo($output) } finally { $output.Dispose(); $gzip.Dispose(); $input.Dispose() }
+          if ((Get-Item $patchPath).Length -lt 1000) { throw "Patch decode produced an unexpectedly small file." }
+          "VODKA_PATCH=$patchPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Apply patch without changing the shipped defaults
+        shell: pwsh
+        run: |
+          git -C "$env:VODKA_SOURCE_ROOT" init -q
+          git -C "$env:VODKA_SOURCE_ROOT" apply --check "$env:VODKA_PATCH"
+          git -C "$env:VODKA_SOURCE_ROOT" apply "$env:VODKA_PATCH"
+          git -C "$env:VODKA_SOURCE_ROOT" diff --check
+          git -C "$env:VODKA_SOURCE_ROOT" diff --stat
+
+      - name: Run official launcher checks
+        shell: pwsh
+        run: |
+          Push-Location "$env:VODKA_SOURCE_ROOT"
+          .\scripts\check.ps1 -Scope Launcher
+          Pop-Location
+
+      - name: Package patched source archive
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "Vodka-Ultimate-0.9.2"
+          if (Test-Path $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+          Compress-Archive -Path "$env:VODKA_SOURCE_ROOT" -DestinationPath "$out.zip" -CompressionLevel Optimal
+          "VODKA_OUTPUT=$out.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vodka-Ultimate-0.9.2
+          path: ${{ runner.temp }}\Vodka-Ultimate-0.9.2.zip
+          if-no-files-found: error
+          retention-days: 14
