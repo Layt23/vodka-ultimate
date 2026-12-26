@@ -10,6 +10,7 @@ permissions:
 jobs:
   inspect:
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -27,18 +28,18 @@ jobs:
       - name: Check formatting (report upstream drift without blocking tests)
         continue-on-error: true
         shell: pwsh
-        run: cargo fmt --manifest-path "$env:SOURCE_ROOT\Cargo.toml" --all -- --check
-      - name: Run workspace tests
-        shell: pwsh
-        run: cargo test --manifest-path "$env:SOURCE_ROOT\Cargo.toml" --workspace --locked --no-fail-fast
-      - name: Collect source, docs and test metadata
+        run: |
+          Push-Location $env:SOURCE_ROOT
+          cargo fmt --all -- --check
+          Pop-Location
+      - name: Collect source, docs and launcher for audit
         if: always()
         shell: pwsh
         run: |
           $inspection = Join-Path $env:RUNNER_TEMP "inspection"
           New-Item -ItemType Directory -Force -Path $inspection | Out-Null
           Copy-Item "$env:RUNNER_TEMP\source-file-list.txt" $inspection
-          Copy-Item "$env:SOURCE_ROOT\README.md","$env:SOURCE_ROOT\AGENTS.md","$env:SOURCE_ROOT\CHANGELOG.md","$env:SOURCE_ROOT\CONTRIBUTING.md","$env:SOURCE_ROOT\Cargo.toml","$env:SOURCE_ROOT\Cargo.lock" $inspection
+          Copy-Item "$env:SOURCE_ROOT\README.md","$env:SOURCE_ROOT\AGENTS.md","$env:SOURCE_ROOT\CHANGELOG.md","$env:SOURCE_ROOT\CONTRIBUTING.md","$env:SOURCE_ROOT\Cargo.toml","$env:SOURCE_ROOT\Cargo.lock","$env:SOURCE_ROOT\rust-toolchain.toml" $inspection
           Copy-Item "$env:SOURCE_ROOT\apps","$env:SOURCE_ROOT\crates","$env:SOURCE_ROOT\docs","$env:SOURCE_ROOT\scripts" $inspection -Recurse
           $launcher = Join-Path $inspection "launcher"
           New-Item -ItemType Directory -Force -Path (Join-Path $launcher "src"),(Join-Path $launcher "tests"),(Join-Path $launcher "src-tauri\src") | Out-Null
@@ -53,3 +54,9 @@ jobs:
           name: vodka-source-inspection
           path: ${{ runner.temp }}\vodka-source-inspection.zip
           retention-days: 2
+      - name: Run workspace tests
+        shell: pwsh
+        run: |
+          Push-Location $env:SOURCE_ROOT
+          cargo test --workspace --locked --no-fail-fast
+          Pop-Location
