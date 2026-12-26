@@ -1,0 +1,35 @@
+name: Inspect Vodka source archive
+on:
+  push:
+    paths:
+      - "git.vodka.build--skuza--vodka-main.zip"
+      - ".github/workflows/inspect-source.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract source archive (do not execute project code)
+        run: |
+          mkdir -p /tmp/vodka-src
+          unzip -q "git.vodka.build--skuza--vodka-main.zip" -d /tmp/vodka-src
+          root="$(find /tmp/vodka-src -mindepth 1 -maxdepth 1 -type d | head -n1)"
+          echo "SOURCE_ROOT=$root" >> "$GITHUB_ENV"
+          find "$root" -maxdepth 3 -type f | sort > /tmp/source-file-list.txt
+          sed -n '1,250p' /tmp/source-file-list.txt
+      - name: Collect source and project documentation
+        run: |
+          mkdir -p /tmp/inspection
+          cp /tmp/source-file-list.txt /tmp/inspection/
+          cp "$SOURCE_ROOT/README.md" "$SOURCE_ROOT/AGENTS.md" "$SOURCE_ROOT/CHANGELOG.md" "$SOURCE_ROOT/Cargo.toml" /tmp/inspection/
+          cp -a "$SOURCE_ROOT/apps" "$SOURCE_ROOT/crates" /tmp/inspection/
+          cd /tmp && zip -qr vodka-source-inspection.zip inspection
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vodka-source-inspection
+          path: /tmp/vodka-source-inspection.zip
+          retention-days: 2
