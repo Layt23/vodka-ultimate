@@ -7,29 +7,42 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: write
 jobs:
   inspect:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Extract source archive (do not execute project code)
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Extract source archive
+        shell: pwsh
         run: |
-          mkdir -p /tmp/vodka-src
-          unzip -q "git.vodka.build--skuza--vodka-main.zip" -d /tmp/vodka-src
-          root="$(find /tmp/vodka-src -mindepth 1 -maxdepth 1 -type d | head -n1)"
-          echo "SOURCE_ROOT=$root" >> "$GITHUB_ENV"
-          find "$root" -maxdepth 3 -type f | sort > /tmp/source-file-list.txt
-          sed -n '1,250p' /tmp/source-file-list.txt
-      - name: Collect source and project documentation
+          $dest = Join-Path $env:RUNNER_TEMP "vodka-src"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Expand-Archive -LiteralPath "git.vodka.build--skuza--vodka-main.zip" -DestinationPath $dest
+          $root = Get-ChildItem $dest -Directory | Select-Object -First 1 -ExpandProperty FullName
+          "SOURCE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-ChildItem $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.Length + 1) } | Sort-Object | Out-File "$env:RUNNER_TEMP\source-file-list.txt" -Encoding utf8
+      - name: Check formatting
+        shell: pwsh
+        run: cargo fmt --manifest-path "$env:SOURCE_ROOT\Cargo.toml" --all -- --check
+      - name: Run workspace tests
+        shell: pwsh
+        run: cargo test --manifest-path "$env:SOURCE_ROOT\Cargo.toml" --workspace --locked --no-fail-fast
+      - name: Collect source, docs and test metadata
+        if: always()
+        shell: pwsh
         run: |
-          mkdir -p /tmp/inspection
-          cp /tmp/source-file-list.txt /tmp/inspection/
-          cp "$SOURCE_ROOT/README.md" "$SOURCE_ROOT/AGENTS.md" "$SOURCE_ROOT/CHANGELOG.md" "$SOURCE_ROOT/Cargo.toml" /tmp/inspection/
-          cp -a "$SOURCE_ROOT/apps" "$SOURCE_ROOT/crates" /tmp/inspection/
-          cd /tmp && zip -qr vodka-source-inspection.zip inspection
+          $inspection = Join-Path $env:RUNNER_TEMP "inspection"
+          New-Item -ItemType Directory -Force -Path $inspection | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\source-file-list.txt" $inspection
+          Copy-Item "$env:SOURCE_ROOT\README.md","$env:SOURCE_ROOT\AGENTS.md","$env:SOURCE_ROOT\CHANGELOG.md","$env:SOURCE_ROOT\CONTRIBUTING.md","$env:SOURCE_ROOT\Cargo.toml","$env:SOURCE_ROOT\Cargo.lock" $inspection
+          Copy-Item "$env:SOURCE_ROOT\apps","$env:SOURCE_ROOT\crates","$env:SOURCE_ROOT\docs","$env:SOURCE_ROOT\scripts" $inspection -Recurse
+          Compress-Archive -Path "$inspection\*" -DestinationPath "$env:RUNNER_TEMP\vodka-source-inspection.zip" -Force
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: vodka-source-inspection
-          path: /tmp/vodka-source-inspection.zip
+          path: ${{ runner.temp }}\vodka-source-inspection.zip
           retention-days: 2
