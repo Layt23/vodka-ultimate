@@ -39,7 +39,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $inspection | Out-Null
           Copy-Item "$env:RUNNER_TEMP\source-file-list.txt" $inspection
           Copy-Item "$env:SOURCE_ROOT\README.md","$env:SOURCE_ROOT\AGENTS.md","$env:SOURCE_ROOT\CHANGELOG.md","$env:SOURCE_ROOT\CONTRIBUTING.md","$env:SOURCE_ROOT\Cargo.toml","$env:SOURCE_ROOT\Cargo.lock" $inspection
-          Copy-Item "$env:SOURCE_ROOT\apps","$env:SOURCE_ROOT\crates","$env:SOURCE_ROOT\docs","$env:SOURCE_ROOT\scripts" $inspection -Recurse
+          Copy-Item "$env:SOURCE_ROOT\apps","$env:SOURCE_ROOT\crates","$env:SOURCE_ROOT\docs","$env:SOURCE_ROOT\scripts","$env:SOURCE_ROOT\launcher\src","$env:SOURCE_ROOT\launcher\tests","$env:SOURCE_ROOT\launcher\src-tauri\src" $inspection -Recurse
+          New-Item -ItemType Directory -Force -Path (Join-Path $inspection "launcher") | Out-Null
+          Copy-Item "$env:SOURCE_ROOT\launcher\package.json","$env:SOURCE_ROOT\launcher\tsconfig.json","$env:SOURCE_ROOT\launcher\src-tauri\Cargo.toml","$env:SOURCE_ROOT\launcher\src\vram-model.json" (Join-Path $inspection "launcher") -Force
           Compress-Archive -Path "$inspection\*" -DestinationPath "$env:RUNNER_TEMP\vodka-source-inspection.zip" -Force
       - uses: actions/upload-artifact@v4
         if: always()
