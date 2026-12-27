@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - ultimate/0.9.2-build
-      - performance/no-fg-max-fps
   workflow_dispatch:
 
 permissions:
@@ -95,96 +94,6 @@ jobs:
           git -C $source add -A
           git -C $source commit -m 'Apply Vodka Ultimate 0.9.2 tuning' --quiet
           if ($LASTEXITCODE -ne 0) { throw 'Could not commit the Ultimate source.' }
-
-          $fpsEncoded = (Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'patches/vodka-ultimate-0.9.2-no-fg-max-fps.patch.gz.b64') -Raw).Trim()
-          $fpsCompressed = [Convert]::FromBase64String($fpsEncoded)
-          $fpsInput = [IO.MemoryStream]::new($fpsCompressed)
-          $fpsGzip = [IO.Compression.GzipStream]::new($fpsInput, [IO.Compression.CompressionMode]::Decompress)
-          $fpsOutput = [IO.MemoryStream]::new()
-          try { $fpsGzip.CopyTo($fpsOutput) } finally { $fpsGzip.Dispose(); $fpsInput.Dispose() }
-          $fpsPatchPath = Join-Path $env:RUNNER_TEMP 'vodka-no-fg-max-fps.patch'
-          [IO.File]::WriteAllBytes($fpsPatchPath, $fpsOutput.ToArray())
-          $fpsOutput.Dispose()
-          # The archived 0.9.2 base and the first Ultimate patch both touched
-          # the Max FPS preset. Apply all non-overlapping hunks, then resolve
-          # the three known Max FPS hunks semantically in this one file.
-          Push-Location $source
-          git apply --reject $fpsPatchPath
-          $applyExit = $LASTEXITCODE
-          Pop-Location
-          $rejects = @(Get-ChildItem -LiteralPath $source -Filter '*.rej' -File -Recurse)
-          if ($rejects.Count -gt 1) { throw "Unexpected patch conflicts: $($rejects.FullName -join ', ')" }
-          if ($rejects.Count -eq 1) {
-            if ($rejects[0].FullName -ne (Join-Path $source 'launcher/src/graphics-presets.ts.rej')) {
-              throw "Unexpected rejected patch hunk: $($rejects[0].FullName)"
-            }
-            $rejected = Get-Content -LiteralPath $rejects[0].FullName -Raw
-            foreach ($needle in @("Max FPS", "Object.assign(settings, {", "const launch = noFg ?")) {
-              if (-not $rejected.Contains($needle)) { throw "Expected Max FPS overlap is missing: $needle" }
-            }
-            $presetPath = Join-Path $source 'launcher/src/graphics-presets.ts'
-            $presetLines = [System.Collections.Generic.List[string]]::new()
-            foreach ($line in [IO.File]::ReadAllLines($presetPath)) { $presetLines.Add($line) }
-
-            $profileStarts = @()
-            for ($i = 0; $i -lt $presetLines.Count; $i++) {
-              if ($presetLines[$i] -match "id:\s*'max-fps'") { $profileStarts += $i }
-            }
-            if ($profileStarts.Count -ne 1) { throw "Expected one Max FPS profile, found $($profileStarts.Count)." }
-            $profileStart = $profileStarts[0]
-            $hintIndex = -1
-            for ($i = $profileStart; $i -lt [Math]::Min($profileStart + 5, $presetLines.Count); $i++) {
-              if ($presetLines[$i] -match '^\s*hint:\s*''') { $hintIndex = $i; break }
-            }
-            if ($hintIndex -lt 0) { throw 'Could not locate the Max FPS profile hint.' }
-            $hintIndent = ([regex]::Match($presetLines[$hintIndex], '^\s*')).Value
-            $presetLines[$hintIndex] = $hintIndent + "hint: 'Switches to Series S, disables Frame Generation, uses Performance upscaling and lowers shadows, reflections, textures and draw distance. Restart the game to apply all changes.' },"
-
-            Write-Host '---- graphics-presets.ts relevant source 1-280 ----'
-            for ($i = 0; $i -lt [Math]::Min(280, $presetLines.Count); $i++) {
-              if ($i -ge 10 -and $i -le 35 -or $i -ge 230 -and $i -le 275) {
-                Write-Host ('{0}: {1}' -f ($i + 1), $presetLines[$i])
-              }
-            }
-            foreach ($needle in @('noFg', 'Object.assign(settings', 'const launch =', 'frame_generation')) {
-              Write-Host "---- graphics-presets.ts matches: $needle ----"
-              for ($i = 0; $i -lt $presetLines.Count; $i++) {
-                if ($presetLines[$i].Contains($needle)) {
-                  $from = [Math]::Max(0, $i - 3)
-                  $to = [Math]::Min($presetLines.Count - 1, $i + 5)
-                  for ($j = $from; $j -le $to; $j++) { Write-Host ('{0}: {1}' -f ($j + 1), $presetLines[$j]) }
-                }
-              }
-            }
-            $noFgIndex = -1
-            for ($i = 0; $i -lt $presetLines.Count; $i++) {
-              if ($presetLines[$i] -match 'if \(noFg\)\s*\{') { $noFgIndex = $i; break }
-            }
-            if ($noFgIndex -lt 0) { throw 'Could not find the Max FPS no-FG settings block.' }
-            $assignIndex = -1
-            for ($i = $noFgIndex; $i -lt [Math]::Min($noFgIndex + 20, $presetLines.Count); $i++) {
-              if ($presetLines[$i] -match 'Object\.assign\(settings,\s*\{') { $assignIndex = $i; break }
-              if ($presetLines[$i] -match '^\s*\}\s*else') { break }
-            }
-            if ($assignIndex -lt 0) { throw 'Could not find the no-FG settings assignment.' }
-            $presetLines[$assignIndex] = $presetLines[$assignIndex] -replace 'Object\.assign\(settings,\s*\{', 'Object.assign(settings, maxFpsDetail, {'
-
-            $launchIndices = @()
-            for ($i = 0; $i -lt $presetLines.Count; $i++) {
-              if ($presetLines[$i] -match '^\s*const launch = noFg \?') { $launchIndices += $i }
-            }
-            if ($launchIndices.Count -ne 1) { throw "Expected one no-FG launch expression, found $($launchIndices.Count)." }
-            $launchIndent = ([regex]::Match($presetLines[$launchIndices[0]], '^\s*')).Value
-            $presetLines[$launchIndices[0]] = $launchIndent + "const launch = noFg ? { ...fg.launch, console: 'series-s' as const, useMfgUnlocker: false } : fg.launch"
-            [IO.File]::WriteAllLines($presetPath, $presetLines.ToArray(), [Text.UTF8Encoding]::new($false))
-            Remove-Item -LiteralPath $rejects[0].FullName -Force
-            if ($applyExit -eq 0) { throw 'Patch reported no conflict but a .rej file was created.' }
-          } elseif ($applyExit -ne 0) {
-            throw 'The no-Frame-Generation patch failed without the expected known Max FPS overlaps.'
-          }
-          git -C $source add -A
-          git -C $source commit -m 'Apply aggressive no-FG Max FPS profile' --quiet
-          if ($LASTEXITCODE -ne 0) { throw 'Could not commit the no-FG Max FPS profile.' }
 
           "VODKA_SRC=$source" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "SOURCE_COMMIT=$((git -C $source rev-parse HEAD).Trim())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
