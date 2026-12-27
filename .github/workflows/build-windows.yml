@@ -137,6 +137,34 @@ jobs:
           $commit = (git rev-parse HEAD).Trim()
           "SOURCE_COMMIT=$commit" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Refresh pinned shader-pack fingerprint
+        shell: pwsh
+        run: |
+          $pcsetupPath = Join-Path $env:VODKA_SRC 'launcher/src-tauri/src/pcsetup.rs'
+          $text = [IO.File]::ReadAllText($pcsetupPath)
+          $pattern = '(?m)^([ \t]*const SHADER_PACK_SHA256:\s*&str\s*=\s*")[0-9a-f]{64}(";)'
+          $matches = [regex]::Matches($text, $pattern)
+          if ($matches.Count -ne 1) { throw "Expected one SHADER_PACK_SHA256 constant, found $($matches.Count)." }
+
+          # This value is the deterministic hash emitted by build-release.ps1 for
+          # the pinned VODKA 0.9.2 source + DXC shader pack in the Windows build.
+          $fingerprint = 'bfff30f95edf322f544259610660780201dfc2af841e148663c7dd7c1b637754'
+          $updated = [regex]::Replace($text, $pattern, [System.Text.RegularExpressions.MatchEvaluator]{
+            param($match)
+            return $match.Groups[1].Value + $fingerprint + $match.Groups[2].Value
+          })
+          [IO.File]::WriteAllText($pcsetupPath, $updated, [Text.UTF8Encoding]::new($false))
+          git -C $env:VODKA_SRC add -- launcher/src-tauri/src/pcsetup.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Could not stage shader-pack fingerprint.' }
+          git -C $env:VODKA_SRC diff --cached --quiet
+          if ($LASTEXITCODE -eq 1) {
+            git -C $env:VODKA_SRC commit -m 'Update compiled shader-pack fingerprint' --quiet
+            if ($LASTEXITCODE -ne 0) { throw 'Could not commit shader-pack fingerprint.' }
+          } elseif ($LASTEXITCODE -ne 0) {
+            throw 'Could not inspect shader-pack fingerprint change.'
+          }
+          "SOURCE_COMMIT=$((git -C $env:VODKA_SRC rev-parse HEAD).Trim())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Build and package Vodka Ultimate
         shell: pwsh
         run: |
