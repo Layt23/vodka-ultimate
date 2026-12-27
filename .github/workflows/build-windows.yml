@@ -1,18 +1,17 @@
-name: Vodka Ultimate 0.9.2 — Windows build
+name: VODKA Ultimate 0.9.2 — PGO training (no visual changes)
 
 on:
   push:
     branches:
-      - ultimate/0.9.2-build
-      - performance/runtime-no-visual-changes
+      - performance/pgo-training-no-visual
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-windows:
-    name: Build portable Windows x64 package
+  build-pgo-training:
+    name: Build instrumented Windows x64 training package
     runs-on: windows-2022
     timeout-minutes: 180
     steps:
@@ -29,11 +28,24 @@ jobs:
         with:
           version: 11.21.0
 
-      - name: Install Rust 1.98.1
+      - name: Install Rust 1.98.1 for the launcher
         uses: dtolnay/rust-toolchain@1.98.1
         with:
           targets: x86_64-pc-windows-msvc
           components: rustfmt, clippy
+
+      - name: Install stable Rust and LLVM profile tools
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install stable Rust.' }
+          rustup target add x86_64-pc-windows-msvc --toolchain stable
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the stable Windows target.' }
+          rustup component add llvm-tools --toolchain stable
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install stable llvm-tools.' }
+          $version = (& rustc +stable --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^rustc \d+\.\d+\.\d+') { throw 'Could not identify stable rustc.' }
+          "PGO_RUSTC_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Locate DirectX Shader Compiler
         shell: pwsh
@@ -49,7 +61,7 @@ jobs:
           & $dxc --version
           "DXC=$dxc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Extract and patch VODKA source
+      - name: Extract VODKA 0.9.2 and apply source-only patches
         shell: pwsh
         run: |
           $archive = Join-Path $env:GITHUB_WORKSPACE 'git.vodka.build--skuza--vodka-main.zip'
@@ -71,106 +83,63 @@ jobs:
           if ($roots.Count -ne 1) { throw "Expected one VODKA source root; found $($roots.Count)." }
           $source = $roots[0]
 
-          $encoded = (Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'patches/vodka-ultimate-0.9.2.patch.gz.b64') -Raw).Trim()
-          $compressed = [Convert]::FromBase64String($encoded)
-          $input = [IO.MemoryStream]::new($compressed)
-          $gzip = [IO.Compression.GzipStream]::new($input, [IO.Compression.CompressionMode]::Decompress)
-          $output = [IO.MemoryStream]::new()
-          try { $gzip.CopyTo($output) } finally { $gzip.Dispose(); $input.Dispose() }
-          $patchPath = Join-Path $env:RUNNER_TEMP 'vodka-ultimate.patch'
-          [IO.File]::WriteAllBytes($patchPath, $output.ToArray())
-          $output.Dispose()
-
           git -C $source init --quiet
           if ($LASTEXITCODE -ne 0) { throw 'git init failed.' }
           git -C $source config user.name 'github-actions[bot]'
           git -C $source config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C $source add -A
           git -C $source commit -m 'Import VODKA source snapshot' --quiet
-          if ($LASTEXITCODE -ne 0) { throw 'Could not commit the source snapshot.' }
-          git -C $source apply --check $patchPath
-          if ($LASTEXITCODE -ne 0) { throw 'Ultimate patch does not match the stored source archive.' }
-          git -C $source apply $patchPath
-          if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Ultimate patch.' }
-          git -C $source add -A
-          git -C $source commit -m 'Apply Vodka Ultimate 0.9.2 tuning' --quiet
-          if ($LASTEXITCODE -ne 0) { throw 'Could not commit the Ultimate source.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not commit source snapshot.' }
 
-          # Temporary source inspection artifact. It contains only the user's
-          # supplied VODKA source archive after the existing Ultimate patch;
-          # no game files, graphics settings or player data are added.
-          $inspect = Join-Path $env:RUNNER_TEMP 'vodka-source-inspection'
-          if (Test-Path -LiteralPath $inspect) { Remove-Item -LiteralPath $inspect -Recurse -Force }
-          New-Item -ItemType Directory -Path $inspect | Out-Null
-          $include = @(
-            'Cargo.toml',
-            'Cargo.lock',
-            '.cargo',
-            'scripts',
-            'build',
-            'tools',
-            'apps/larp',
-            'crates/larp-hle',
-            'crates/larp-gpu',
-            'crates/larp-game',
-            'crates/larp-loader',
-            'crates/larp-pipeline',
-            'larp-hle',
-            'larp-gpu',
-            'larp-game',
-            'larp-loader',
-            'larp-pipeline',
-            'launcher/src-tauri/src',
-            'launcher/src'
-          )
-          foreach ($item in $include) {
-            $candidate = Join-Path $source $item
-            if (Test-Path -LiteralPath $candidate) {
-              $destination = Join-Path $inspect $item
-              $parent = Split-Path -Parent $destination
-              if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-              Copy-Item -LiteralPath $candidate -Destination $destination -Recurse -Force
-            }
+          $patches = @('patches/vodka-ultimate-0.9.2.patch.gz.b64', 'patches/vodka-pgo-training.patch.gz.b64')
+          foreach ($patchName in $patches) {
+            $encoded = (Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $patchName) -Raw).Trim()
+            $compressed = [Convert]::FromBase64String($encoded)
+            $input = [IO.MemoryStream]::new($compressed)
+            $gzip = [IO.Compression.GzipStream]::new($input, [IO.Compression.CompressionMode]::Decompress)
+            $output = [IO.MemoryStream]::new()
+            try { $gzip.CopyTo($output) } finally { $gzip.Dispose(); $input.Dispose() }
+            $patchPath = Join-Path $env:RUNNER_TEMP ([IO.Path]::GetFileNameWithoutExtension([IO.Path]::GetFileNameWithoutExtension($patchName)) + '.patch')
+            [IO.File]::WriteAllBytes($patchPath, $output.ToArray())
+            $output.Dispose()
+            git -C $source apply --check $patchPath
+            if ($LASTEXITCODE -ne 0) { throw "Patch does not match the VODKA source: $patchName" }
+            git -C $source apply $patchPath
+            if ($LASTEXITCODE -ne 0) { throw "Could not apply source patch: $patchName" }
+            Remove-Item -LiteralPath $patchPath -Force
+            git -C $source add -A
+            git -C $source commit -m "Apply $patchName" --quiet
+            if ($LASTEXITCODE -ne 0) { throw "Could not commit source patch: $patchName" }
           }
-          $manifest = Get-ChildItem -LiteralPath $inspect -Recurse -File | ForEach-Object {
-            [PSCustomObject]@{ path = $_.FullName.Substring($inspect.Length + 1); size = $_.Length }
-          }
-          $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $inspect 'inspection-manifest.json') -Encoding utf8
-          $inspectZip = Join-Path $env:RUNNER_TEMP 'vodka-source-inspection.zip'
-          Compress-Archive -Path (Join-Path $inspect '*') -DestinationPath $inspectZip -CompressionLevel Optimal
-          "INSPECTION_ZIP=$inspectZip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+          $allowed = @('scripts/build-release.ps1','scripts/tests/build-release.ps1','scripts/pgo-training/Start-PGOCapture.ps1','scripts/pgo-training/Merge-PGOProfile.ps1','scripts/pgo-training/PGO-TRAINING.txt')
+          $patchFiles = @(git -C $source show --format= --name-only HEAD)
+          $unexpected = @($patchFiles | Where-Object { $_ -and $_ -notin $allowed })
+          if ($unexpected.Count) { throw "PGO patch changed unexpected files; graphics must remain untouched: $($unexpected -join ', ')" }
+          $status = @(git -C $source status --porcelain=v1 --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $status.Count) { throw 'Source tree is not clean after source-only patches.' }
           "VODKA_SRC=$source" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "SOURCE_COMMIT=$((git -C $source rev-parse HEAD).Trim())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Upload runtime source inspection
-        if: github.ref == 'refs/heads/performance/runtime-no-visual-changes'
-        uses: actions/upload-artifact@v4
-        with:
-          name: Vodka-runtime-source-inspection
-          path: ${{ env.INSPECTION_ZIP }}
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Run launcher tests
-        if: github.ref != 'refs/heads/performance/runtime-no-visual-changes'
+      - name: Run launcher and packaging tests
         shell: pwsh
         run: |
           Set-Location (Join-Path $env:VODKA_SRC 'launcher')
           if (-not (Test-Path 'pnpm-lock.yaml')) {
-            Write-Host 'The archived source has no pnpm lockfile; generating a lockfile from the pinned manifest before the frozen install.'
             pnpm install --lockfile-only
-            if ($LASTEXITCODE -ne 0) { throw 'Could not generate the launcher lockfile.' }
+            if ($LASTEXITCODE -ne 0) { throw 'Could not generate launcher lockfile.' }
           }
           pnpm install --frozen-lockfile
           if ($LASTEXITCODE -ne 0) { throw 'pnpm install failed.' }
           pnpm test
           if ($LASTEXITCODE -ne 0) { throw 'Launcher tests failed.' }
           pnpm run build
-          if ($LASTEXITCODE -ne 0) { throw 'Launcher frontend build failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
+          Set-Location $env:VODKA_SRC
+          & (Join-Path $env:VODKA_SRC 'scripts/tests/build-release.ps1')
+          if ($LASTEXITCODE -ne 0) { throw 'build-release.ps1 tests failed.' }
 
-      - name: Prepare clean source tree for release script
-        if: github.ref != 'refs/heads/performance/runtime-no-visual-changes'
+      - name: Prepare clean source tree
         shell: pwsh
         run: |
           Set-Location $env:VODKA_SRC
@@ -178,33 +147,25 @@ jobs:
           if (Test-Path -LiteralPath $lockfile) {
             git add -f -- launcher/pnpm-lock.yaml
             if ($LASTEXITCODE -ne 0) { throw 'Could not stage generated pnpm lockfile.' }
-            $staged = git diff --cached --quiet
+            git diff --cached --quiet
             if ($LASTEXITCODE -eq 1) {
-              git commit -m 'Pin launcher dependency lockfile for Windows build' --quiet
-              if ($LASTEXITCODE -ne 0) { throw 'Could not commit generated pnpm lockfile.' }
-            } elseif ($LASTEXITCODE -ne 0) {
-              throw 'Could not inspect staged launcher lockfile.'
-            }
+              git commit -m 'Pin launcher lockfile for Windows build' --quiet
+              if ($LASTEXITCODE -ne 0) { throw 'Could not commit launcher lockfile.' }
+            } elseif ($LASTEXITCODE -ne 0) { throw 'Could not inspect staged lockfile.' }
           }
           git clean -fdx
-          if ($LASTEXITCODE -ne 0) { throw 'Could not remove build/test leftovers.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clean test artifacts.' }
           $status = git status --porcelain=v1 --untracked-files=all
-          if ($LASTEXITCODE -ne 0 -or $status) { throw "Source tree is not clean before release build: $status" }
-          $commit = (git rev-parse HEAD).Trim()
-          "SOURCE_COMMIT=$commit" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if ($LASTEXITCODE -ne 0 -or $status) { throw "Source tree is not clean: $status" }
 
       - name: Refresh pinned shader-pack fingerprint
-        if: github.ref != 'refs/heads/performance/runtime-no-visual-changes'
         shell: pwsh
         run: |
           $pcsetupPath = Join-Path $env:VODKA_SRC 'launcher/src-tauri/src/pcsetup.rs'
           $text = [IO.File]::ReadAllText($pcsetupPath)
           $pattern = '(?m)^([ \t]*const SHADER_PACK_SHA256:\s*&str\s*=\s*")[0-9a-f]{64}(";)'
           $matches = [regex]::Matches($text, $pattern)
-          if ($matches.Count -ne 1) { throw "Expected one SHADER_PACK_SHA256 constant, found $($matches.Count)." }
-
-          # This value is the deterministic hash emitted by build-release.ps1 for
-          # the pinned VODKA 0.9.2 source + DXC shader pack in the Windows build.
+          if ($matches.Count -ne 1) { throw "Expected one shader-pack hash constant, found $($matches.Count)." }
           $fingerprint = 'bfff30f95edf322f544259610660780201dfc2af841e148663c7dd7c1b637754'
           $updated = [regex]::Replace($text, $pattern, [System.Text.RegularExpressions.MatchEvaluator]{
             param($match)
@@ -214,83 +175,133 @@ jobs:
           git -C $env:VODKA_SRC add -- launcher/src-tauri/src/pcsetup.rs
           if ($LASTEXITCODE -ne 0) { throw 'Could not stage shader-pack fingerprint.' }
           git -C $env:VODKA_SRC diff --cached --quiet
-          if ($LASTEXITCODE -eq 1) {
-            git -C $env:VODKA_SRC commit -m 'Update compiled shader-pack fingerprint' --quiet
-            if ($LASTEXITCODE -ne 0) { throw 'Could not commit shader-pack fingerprint.' }
-          } elseif ($LASTEXITCODE -ne 0) {
-            throw 'Could not inspect shader-pack fingerprint change.'
-          }
+          if ($LASTEXITCODE -eq 1) { git -C $env:VODKA_SRC commit -m 'Update shader-pack fingerprint' --quiet }
+          elseif ($LASTEXITCODE -ne 0) { throw 'Could not inspect shader-pack fingerprint change.' }
           "SOURCE_COMMIT=$((git -C $env:VODKA_SRC rev-parse HEAD).Trim())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Build and package Vodka Ultimate
-        if: github.ref != 'refs/heads/performance/runtime-no-visual-changes'
+      - name: Build PGO training runtime (no graphics changes)
         shell: pwsh
         run: |
-          & (Join-Path $env:VODKA_SRC 'scripts/build-release.ps1') -SkipInstaller
-          if ($LASTEXITCODE -ne 0) { throw 'build-release.ps1 failed.' }
+          $profileDirectory = Join-Path $env:RUNNER_TEMP 'vodka-pgo-profile'
+          if (Test-Path -LiteralPath $profileDirectory) { Remove-Item -LiteralPath $profileDirectory -Recurse -Force }
+          & (Join-Path $env:VODKA_SRC 'scripts/build-release.ps1') -SkipInstaller -Toolchain stable -PgoGenerate $profileDirectory
+          if ($LASTEXITCODE -ne 0) { throw 'Instrumented PGO training build failed.' }
 
-      - name: Write build metadata
-        if: github.ref != 'refs/heads/performance/runtime-no-visual-changes'
+      - name: Add PGO capture and merge tools to portable package
         shell: pwsh
         run: |
-          $metadata = [ordered]@{
-            source_commit = $env:SOURCE_COMMIT
-            dxc = $env:DXC
-            rust = (rustc --version)
-            node = (node --version)
-            pnpm = (pnpm --version)
-            package = 'vodka-win64.zip'
-            note = 'Portable source build; unsigned; requires user-supplied game files and runtime components.'
+          $sysroot = (& rustc +stable --print sysroot).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $sysroot) { throw 'Could not determine stable Rust sysroot.' }
+          $rustlib = Join-Path $sysroot 'lib/rustlib'
+          $llvmProfdata = Get-ChildItem -LiteralPath $rustlib -Filter 'llvm-profdata.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $llvmProfdata) { throw 'llvm-profdata.exe is missing from stable llvm-tools.' }
+          $llvmVersion = (& $llvmProfdata --version 2>&1 | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $llvmVersion) { throw 'Packaged llvm-profdata.exe failed.' }
+
+          $source = $env:VODKA_SRC
+          $dist = Join-Path $source 'dist'
+          $toolsSource = Join-Path $source 'scripts/pgo-training'
+          $stage = Join-Path $env:RUNNER_TEMP 'vodka-pgo-tools'
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item (Join-Path $toolsSource 'Start-PGOCapture.ps1') $stage
+          Copy-Item (Join-Path $toolsSource 'Merge-PGOProfile.ps1') $stage
+          Copy-Item (Join-Path $toolsSource 'PGO-TRAINING.txt') (Join-Path $stage 'PGO-TRAINING.txt')
+          Copy-Item -LiteralPath $llvmProfdata -Destination (Join-Path $stage 'llvm-profdata.exe')
+
+          $larpCargo = Get-Content -LiteralPath (Join-Path $source 'apps/larp/Cargo.toml') -Raw
+          $larpVersionMatch = [regex]::Match($larpCargo, '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $larpVersionMatch.Success) { throw 'Could not determine larp version.' }
+          $buildInfo = [ordered]@{
+            rustcVersion = $env:PGO_RUSTC_VERSION
+            larpVersion = $larpVersionMatch.Groups[1].Value
+            sourceCommit = $env:SOURCE_COMMIT
+            target = 'x86_64-pc-windows-msvc'
+            compilerProfile = 'target-cpu=x86-64-v3; fat-lto; codegen-units=1; profile-generate'
+            runtimeFeature = 'pgo-flush'
+            visualSettingsModified = $false
+            llvmProfdataVersion = $llvmVersion
           }
-          $metadata | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $env:VODKA_SRC 'dist/build-info.json') -Encoding utf8
+          $buildInfoPath = Join-Path $stage 'pgo-build-info.json'
+          $buildInfo | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $buildInfoPath -Encoding utf8
 
-      - name: Upload Windows build artifact
-        if: github.ref != 'refs/heads/performance/runtime-no-visual-changes'
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = Join-Path $dist 'vodka-win64.zip'
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { throw 'Portable package ZIP is missing.' }
+          $entries = @(
+            @{ Source = (Join-Path $stage 'Start-PGOCapture.ps1'); Name = 'pgo-tools/Start-PGOCapture.ps1' },
+            @{ Source = (Join-Path $stage 'Merge-PGOProfile.ps1'); Name = 'pgo-tools/Merge-PGOProfile.ps1' },
+            @{ Source = (Join-Path $stage 'PGO-TRAINING.txt'); Name = 'PGO-TRAINING.txt' },
+            @{ Source = (Join-Path $stage 'llvm-profdata.exe'); Name = 'pgo-tools/llvm-profdata.exe' },
+            @{ Source = $buildInfoPath; Name = 'pgo-tools/pgo-build-info.json' }
+          )
+          $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Update)
+          try {
+            foreach ($item in $entries) {
+              $existing = $zip.GetEntry($item.Name)
+              if ($existing) { $existing.Delete() }
+              [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $item.Source, $item.Name, [IO.Compression.CompressionLevel]::Optimal)
+            }
+          } finally { $zip.Dispose() }
+
+          $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $infoAsset = Join-Path $dist 'pgo-build-info.json'
+          $buildInfo | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $infoAsset -Encoding utf8
+          $infoHash = (Get-FileHash -LiteralPath $infoAsset -Algorithm SHA256).Hash.ToLowerInvariant()
+          @("$zipHash  vodka-win64.zip", "$infoHash  pgo-build-info.json") | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+
+          $check = [IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $names = @($check.Entries | ForEach-Object FullName)
+            foreach ($name in @('vodka.exe','vodka-launcher.exe','pgo-tools/Start-PGOCapture.ps1','pgo-tools/Merge-PGOProfile.ps1','pgo-tools/llvm-profdata.exe','pgo-tools/pgo-build-info.json','PGO-TRAINING.txt')) {
+              if ($name -notin $names) { throw "PGO training archive is missing $name." }
+            }
+          } finally { $check.Dispose() }
+
+      - name: Upload PGO training package
         uses: actions/upload-artifact@v4
         with:
-          name: Vodka-Ultimate-0.9.2-Windows-x64
+          name: Vodka-Ultimate-0.9.2-PGO-Training-Windows-x64
           path: |
             ${{ env.VODKA_SRC }}/dist/vodka-win64.zip
             ${{ env.VODKA_SRC }}/dist/SHA256SUMS.txt
-            ${{ env.VODKA_SRC }}/dist/build-info.json
+            ${{ env.VODKA_SRC }}/dist/pgo-build-info.json
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish portable GitHub Release
-        if: github.ref != 'refs/heads/performance/runtime-no-visual-changes'
+      - name: Publish PGO training prerelease
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: v0.9.2-ultimate.${{ github.run_number }}
-          name: VODKA Ultimate 0.9.2 · Windows x64 build ${{ github.run_number }}
+          tag_name: v0.9.2-pgo-training.${{ github.run_number }}
+          name: VODKA Ultimate 0.9.2 · PGO training build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           draft: false
           prerelease: true
           make_latest: false
           body: |
-            ## VODKA Ultimate 0.9.2 — portable Windows x64
+            ## VODKA Ultimate 0.9.2 — CPU PGO training build
 
-            ### Что входит
-            - `vodka.exe` — собранный из исходников runtime.
-            - `vodka-launcher.exe` — графический лаунчер с обновлённым интерфейсом и настройками.
-            - Replacement shader pack, включая отдельный NVIDIA Blackwell-вариант затенения.
-            - `SHA256SUMS.txt` — контрольные суммы файлов релиза.
-            - `build-info.json` — сведения о исходном коммите и инструментах сборки.
+            **Это инструментированная тренировочная сборка, не финальный FPS-релиз.** Она может работать медленнее обычной версии.
 
-            ### Проверка сборки
-            - Лаунчер: тесты Node.js и production frontend build.
-            - Runtime и лаунчер: Windows x64 release build.
-            - Перед упаковкой проверяется одинаковый build ID обоих EXE.
-            - Содержимое итогового ZIP проверяется перед публикацией.
-            - Shader-pack fingerprint синхронизирован с реально скомпилированными DXIL-файлами.
+            ### Что делает
+            - Собирает runtime Rust с target-cpu=x86-64-v3, Fat LTO и профилированием profile-generate.
+            - Включает штатный pgo-flush, который каждые 30 секунд записывает LLVM counters, поскольку процесс игры завершается через TerminateProcess.
+            - В архив добавлены PowerShell-помощники записи и объединения профиля, а также точный llvm-profdata.exe от того же Rust toolchain.
+            - Графические настройки, INI пресеты, разрешение, DLSS, текстуры, дальность, толпа, тени и отражения не изменяются.
+            - Включённый профиль использует обычные настройки игрока. Содержимое игры и игровые файлы не входят в пакет.
 
-            ### Важно
-            - Это модифицированная пользовательская сборка VODKA Ultimate 0.9.2, не официальный релиз upstream-проекта.
-            - Оригинальные игровые файлы, сохранения и закрытые данные в архив не входят. Для запуска укажи собственную легальную копию поддерживаемой игры.
-            - Архив portable: распакуй его в отдельную папку, не внутрь папки игры. Для автономного хранения настроек создай рядом с `vodka-launcher.exe` пустой файл `vodka-portable.txt`.
-            - Недостающие Direct3D 12, DLSS, Streamline и другие дополнительные компоненты устанавливаются через раздел **System → Runtimes** самого лаунчера.
-            - Сборка не подписана Authenticode. Перед запуском проверь SHA-256 по приложенному файлу `SHA256SUMS.txt`.
+            ### Как использовать
+            1. Распакуйте пакет в отдельную папку, не поверх текущей версии.
+            2. Запустите pgo-tools/Start-PGOCapture.ps1.
+            3. Оставьте все текущие графические настройки без изменений и Frame Generation выключенным.
+            4. Проедьте тот же маршрут в центральном Вайс-Сити около 5–10 минут. В конце подождите 30 секунд, затем выйдите из игры и лаунчера.
+            5. Запустите pgo-tools/Merge-PGOProfile.ps1.
+            6. Передайте оба результата: vodka-pgo.profdata и vodka-pgo.profdata.meta.json.
+
+            Финальная сборка будет сделана по этому профилю с тем же точным Rust compiler version. 60 FPS этим тренировочным файлом не гарантируются.
           files: |
             ${{ env.VODKA_SRC }}/dist/vodka-win64.zip
             ${{ env.VODKA_SRC }}/dist/SHA256SUMS.txt
-            ${{ env.VODKA_SRC }}/dist/build-info.json
+            ${{ env.VODKA_SRC }}/dist/pgo-build-info.json
