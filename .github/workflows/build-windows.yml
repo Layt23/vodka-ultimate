@@ -105,8 +105,36 @@ jobs:
           $fpsPatchPath = Join-Path $env:RUNNER_TEMP 'vodka-no-fg-max-fps.patch'
           [IO.File]::WriteAllBytes($fpsPatchPath, $fpsOutput.ToArray())
           $fpsOutput.Dispose()
-          git -C $source apply --3way $fpsPatchPath
-          if ($LASTEXITCODE -ne 0) { throw 'Could not apply the no-Frame-Generation performance patch cleanly.' }
+          # Apply non-overlapping hunks even when the previous 0.9.2 patch
+          # changed the Max FPS hint line. Resolve that single known overlap
+          # explicitly, and fail closed if any other hunk conflicts.
+          Push-Location $source
+          git apply --reject $fpsPatchPath
+          $applyExit = $LASTEXITCODE
+          Pop-Location
+          $rejects = @(Get-ChildItem -LiteralPath $source -Filter '*.rej' -File -Recurse)
+          if ($rejects.Count -gt 1) { throw "Unexpected patch conflicts: $($rejects.FullName -join ', ')" }
+          if ($rejects.Count -eq 1) {
+            if ($rejects[0].FullName -ne (Join-Path $source 'launcher/src/graphics-presets.ts.rej')) {
+              throw "Unexpected rejected patch hunk: $($rejects[0].FullName)"
+            }
+            $rejected = Get-Content -LiteralPath $rejects[0].FullName -Raw
+            if ($rejected -notmatch 'Max FPS') { throw 'The rejected hunk is not the expected Max FPS hint overlap.' }
+            $presetPath = Join-Path $source 'launcher/src/graphics-presets.ts'
+            $presetText = [IO.File]::ReadAllText($presetPath)
+            $profilePattern = "(?s)(\{ id: 'max-fps', label: 'Max FPS · no FG', mode: 'performance', draw: '40%', density: '10%',\s*hint: ')[^']*(' \},)"
+            $profileMatches = [regex]::Matches($presetText, $profilePattern)
+            if ($profileMatches.Count -ne 1) { throw "Expected one Max FPS profile hint, found $($profileMatches.Count)." }
+            $updatedPreset = [regex]::Replace($presetText, $profilePattern, [System.Text.RegularExpressions.MatchEvaluator]{
+              param($match)
+              return $match.Groups[1].Value + 'Switches to Series S, disables Frame Generation, uses Performance upscaling and lowers shadows, reflections, textures and draw distance. Restart the game to apply all changes.' + $match.Groups[2].Value
+            })
+            [IO.File]::WriteAllText($presetPath, $updatedPreset, [Text.UTF8Encoding]::new($false))
+            Remove-Item -LiteralPath $rejects[0].FullName -Force
+            if ($applyExit -eq 0) { throw 'Patch reported no conflict but a .rej file was created.' }
+          } elseif ($applyExit -ne 0) {
+            throw 'The no-Frame-Generation patch failed without the expected single hint overlap.'
+          }
           git -C $source add -A
           git -C $source commit -m 'Apply aggressive no-FG Max FPS profile' --quiet
           if ($LASTEXITCODE -ne 0) { throw 'Could not commit the no-FG Max FPS profile.' }
