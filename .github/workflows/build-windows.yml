@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ultimate/0.9.2-build
+      - performance/no-fg-max-fps
   workflow_dispatch:
 
 permissions:
@@ -94,6 +95,21 @@ jobs:
           git -C $source add -A
           git -C $source commit -m 'Apply Vodka Ultimate 0.9.2 tuning' --quiet
           if ($LASTEXITCODE -ne 0) { throw 'Could not commit the Ultimate source.' }
+
+          $fpsEncoded = (Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'patches/vodka-ultimate-0.9.2-no-fg-max-fps.patch.gz.b64') -Raw).Trim()
+          $fpsCompressed = [Convert]::FromBase64String($fpsEncoded)
+          $fpsInput = [IO.MemoryStream]::new($fpsCompressed)
+          $fpsGzip = [IO.Compression.GzipStream]::new($fpsInput, [IO.Compression.CompressionMode]::Decompress)
+          $fpsOutput = [IO.MemoryStream]::new()
+          try { $fpsGzip.CopyTo($fpsOutput) } finally { $fpsGzip.Dispose(); $fpsInput.Dispose() }
+          $fpsPatchPath = Join-Path $env:RUNNER_TEMP 'vodka-no-fg-max-fps.patch'
+          [IO.File]::WriteAllBytes($fpsPatchPath, $fpsOutput.ToArray())
+          $fpsOutput.Dispose()
+          git -C $source apply --3way $fpsPatchPath
+          if ($LASTEXITCODE -ne 0) { throw 'Could not apply the no-Frame-Generation performance patch cleanly.' }
+          git -C $source add -A
+          git -C $source commit -m 'Apply aggressive no-FG Max FPS profile' --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Could not commit the no-FG Max FPS profile.' }
 
           "VODKA_SRC=$source" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "SOURCE_COMMIT=$((git -C $source rev-parse HEAD).Trim())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
