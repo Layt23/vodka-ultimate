@@ -105,6 +105,10 @@ jobs:
           $include = @(
             'Cargo.toml',
             'Cargo.lock',
+            '.cargo',
+            'scripts',
+            'build',
+            'tools',
             'apps/larp',
             'crates/larp-hle',
             'crates/larp-gpu',
