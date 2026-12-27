@@ -140,6 +140,12 @@ jobs:
             $hintIndent = ([regex]::Match($presetLines[$hintIndex], '^\s*')).Value
             $presetLines[$hintIndex] = $hintIndent + "hint: 'Switches to Series S, disables Frame Generation, uses Performance upscaling and lowers shadows, reflections, textures and draw distance. Restart the game to apply all changes.' },"
 
+            Write-Host '---- graphics-presets.ts relevant source 1-280 ----'
+            for ($i = 0; $i -lt [Math]::Min(280, $presetLines.Count); $i++) {
+              if ($i -ge 10 -and $i -le 35 -or $i -ge 230 -and $i -le 275) {
+                Write-Host ('{0}: {1}' -f ($i + 1), $presetLines[$i])
+              }
+            }
             foreach ($needle in @('noFg', 'Object.assign(settings', 'const launch =', 'frame_generation')) {
               Write-Host "---- graphics-presets.ts matches: $needle ----"
               for ($i = 0; $i -lt $presetLines.Count; $i++) {
