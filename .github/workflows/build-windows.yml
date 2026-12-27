@@ -136,7 +136,7 @@ jobs:
           pnpm run build
           if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
           Set-Location $env:VODKA_SRC
-          & (Join-Path $env:VODKA_SRC 'scripts/tests/build-release.ps1')
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:VODKA_SRC 'scripts/tests/build-release.ps1')
           if ($LASTEXITCODE -ne 0) { throw 'build-release.ps1 tests failed.' }
 
       - name: Prepare clean source tree
