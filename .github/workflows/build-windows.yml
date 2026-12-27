@@ -37,11 +37,11 @@ jobs:
       - name: Locate DirectX Shader Compiler
         shell: pwsh
         run: |
-          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\\10\\bin'
-          $versions = @(Get-ChildItem -LiteralPath $kits -Directory | Where-Object Name -Match '^\\d+\\.\\d+(\\.\\d+){0,2}$' | Sort-Object { [version]$_.Name } -Descending)
+          $kits = Join-Path "$env:SystemDrive/Program Files (x86)" 'Windows Kits/10/bin'
+          $versions = @(Get-ChildItem -LiteralPath $kits -Directory | Where-Object Name -Match '^[0-9]+[.][0-9]+([.][0-9]+){0,2}$' | Sort-Object { [version]$_.Name } -Descending)
           $dxc = $null
           foreach ($version in $versions) {
-            $candidate = Join-Path $version.FullName 'x64\\dxc.exe'
+            $candidate = Join-Path $version.FullName 'x64/dxc.exe'
             if (Test-Path -LiteralPath $candidate) { $dxc = $candidate; break }
           }
           if (-not $dxc) { throw 'DXC is missing from the installed Windows SDK.' }
@@ -60,9 +60,9 @@ jobs:
           $roots = @()
           foreach ($manifest in (Get-ChildItem -LiteralPath $extract -Filter Cargo.toml -File -Recurse)) {
             $candidate = $manifest.DirectoryName
-            if ((Test-Path (Join-Path $candidate 'launcher\\src-tauri\\Cargo.toml')) -and
-                (Test-Path (Join-Path $candidate 'apps\\larp\\Cargo.toml')) -and
-                (Test-Path (Join-Path $candidate 'scripts\\build-release.ps1'))) {
+            if ((Test-Path (Join-Path $candidate 'launcher/src-tauri/Cargo.toml')) -and
+                (Test-Path (Join-Path $candidate 'apps/larp/Cargo.toml')) -and
+                (Test-Path (Join-Path $candidate 'scripts/build-release.ps1'))) {
               $roots += $candidate
             }
           }
